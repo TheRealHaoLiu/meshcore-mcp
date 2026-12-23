@@ -5,7 +5,8 @@ import type { AddressInfo, Socket } from "node:net";
 import { MeshCoreClient, TxtType } from "@dpup/meshcore-ts";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ProxyConnection, toV1Frame } from "../src/lab/connection.js";
+import { SystemClock } from "../src/clock.js";
+import { oneAtATime, ProxyConnection, toV1Frame } from "../src/lab/connection.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -30,11 +31,18 @@ const DEVICE_INFO = [
   1,
 ];
 
-/** A radio that answers the handshake and hands out `inbox`, one per fetch. */
+/**
+ * A radio that answers the handshake and hands out `inbox`, one per fetch. Like
+ * the real one it answers one request after the other, not in a single burst.
+ */
 async function radio(inbox: number[][]): Promise<{ port: number; push(frame: number[]): void }> {
   let socket: Socket | undefined;
   const send = (frame: number[]): void =>
     void socket?.write(Uint8Array.of(0x3e, frame.length & 0xff, frame.length >> 8, ...frame));
+  let turn: Promise<void> = Promise.resolve();
+  const answer = (frame: number[]): void => {
+    turn = turn.then(() => new Promise((r) => setTimeout(r, 10))).then(() => send(frame));
+  };
   const server = createServer((s) => {
     socket = s;
     s.on("data", (data) => {
@@ -42,8 +50,11 @@ async function radio(inbox: number[][]): Promise<{ port: number; push(frame: num
         const length = data.readUInt16LE(at + 1);
         const command = data[at + 3];
         at += 3 + length;
-        if (command === 22) send(DEVICE_INFO);
-        if (command === 10) send(inbox.shift() ?? [10]);
+        if (command === 22) answer(DEVICE_INFO);
+        if (command === 10) answer(inbox.shift() ?? [10]);
+        // Statistics: core, radio, packets, each with its own body length.
+        const kind = data[at - 1] ?? 0;
+        if (command === 56) answer([24, kind, ...new Array<number>([7, 12, 24][kind] ?? 0).fill(1)]);
       }
     });
   });
@@ -98,4 +109,44 @@ describe("ProxyConnection", () => {
       expect([...toV1Frame(Uint8Array.from(frame))]).toEqual(frame);
     },
   );
+});
+
+describe("oneAtATime", () => {
+  async function connect(patience?: string) {
+    const { port } = await radio([]);
+    const client = new MeshCoreClient(new ProxyConnection("127.0.0.1", port), {
+      requestTimeoutMs: 1000,
+      autoSync: true,
+    });
+    if (patience !== undefined) oneAtATime(client, new SystemClock(), patience);
+    cleanups.push(() => client.close());
+    await client.connect();
+    return client;
+  }
+  const allStats = (client: MeshCoreClient) =>
+    Promise.allSettled([client.getStatsCore(), client.getStatsRadio(), client.getStatsPackets()]);
+  const outcomes = (results: Array<PromiseSettledResult<unknown>>) => results.map((r) => r.status);
+
+  it("gets every answer when several are asked for at once", async () => {
+    expect(outcomes(await allStats(await connect()))).toContain("rejected");
+    const results = await allStats(await connect("30s"));
+    expect(outcomes(results)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+  });
+
+  it("is not blocked for good by a request nobody answers, nor by a failed one", async () => {
+    const client = await connect("50ms");
+    // The radio above ignores logins, and a login has no timeout of its own.
+    void client.login("27".repeat(32), "").catch(() => {});
+    await expect(client.getDeviceTime()).rejects.toThrow(/timed out/i);
+    expect((await client.getStatsCore()).type).toBe("core");
+  });
+
+  it("closes at once while a request is waiting", async () => {
+    const client = await connect("30s");
+    void client.login("27".repeat(32), "").catch(() => {});
+    void client.getDeviceTime().catch(() => {});
+    const start = performance.now();
+    await client.close();
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });
