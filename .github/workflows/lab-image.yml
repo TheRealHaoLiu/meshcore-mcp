@@ -1,0 +1,47 @@
+name: Lab image
+
+# Tests the `lab` branch and publishes its container image. The deployment pins
+# the digest printed in the last step.
+on:
+  push:
+    branches: [lab]
+  pull_request:
+    branches: [lab]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run typecheck
+      - run: bun run test
+      - name: Build the image and start it once
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -t "$image:$GITHUB_SHA" -t "$image:lab" .
+          docker run -d --name try --network host --read-only -e MESHCORE_HOST=127.0.0.1 -e MESHCORE_PORT=1 "$image:lab"
+          for _ in $(seq 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:3004/mcp || true)
+            [ "$code" = 403 ] && exit 0
+            sleep 0.5
+          done
+          docker logs try
+          exit 1
+      - name: Publish
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$GITHUB_SHA"
+          docker push "$image:lab"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image:lab" | tee -a "$GITHUB_STEP_SUMMARY"
