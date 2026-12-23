@@ -357,4 +357,47 @@ describe("loadConfig", () => {
       ).toThrow(/exactly one transport/);
     });
   });
+
+  describe("http", () => {
+    const env = { MESHCORE_HOST: "node.local" };
+    const at = (host: string, port: number) => ({ host, port, allowedHosts: [] });
+
+    it("is off by default", () => {
+      expect(loadConfig(env, []).http).toBeUndefined();
+    });
+
+    it.each([
+      [["--http"], at("127.0.0.1", 3000)],
+      [["--http", "--host", "other.local"], at("127.0.0.1", 3000)],
+      [["--http", "8080"], at("127.0.0.1", 8080)],
+      [["--http=:8080"], at("127.0.0.1", 8080)],
+      [["--http", "0.0.0.0"], at("0.0.0.0", 3000)],
+      [["--http=[::1]:8080"], at("::1", 8080)],
+    ])("reads the listen address from %j", (argv, expected) => {
+      expect(loadConfig(env, argv).http).toEqual(expected);
+    });
+
+    it("does not take the flag after a bare --http as its address", () => {
+      const config = loadConfig(env, ["--http", "--host", "other.local"]);
+      expect(config.transport).toMatchObject({ host: "other.local" });
+    });
+
+    it("reads the env vars, and lets the flag win", () => {
+      const httpEnv = {
+        ...env,
+        MESHCORE_HTTP: "127.0.0.1:4000",
+        MESHCORE_HTTP_ALLOWED_HOSTS: "mcp.example, other.example",
+      };
+      const allowedHosts = ["mcp.example", "other.example"];
+      expect(loadConfig(httpEnv, []).http).toEqual({ host: "127.0.0.1", port: 4000, allowedHosts });
+      expect(loadConfig(httpEnv, ["--http=5000"]).http?.port).toBe(5000);
+    });
+
+    it.each(["nope:port", "127.0.0.1:0", "127.0.0.1:70000", "http://localhost:3000"])(
+      "rejects %s",
+      (raw) => {
+        expect(() => loadConfig(env, [`--http=${raw}`])).toThrow(/MESHCORE_HTTP/);
+      },
+    );
+  });
 });

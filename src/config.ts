@@ -45,6 +45,9 @@ const DEFAULT_PORT = 5000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 /** Default remote-admin CLI reply timeout, in ms (mirrors `MeshService`'s default). */
 const DEFAULT_ADMIN_REPLY_TIMEOUT_MS = 15_000;
+/** Where `--http` listens when no address is given: this machine only. */
+const DEFAULT_HTTP_HOST = "127.0.0.1";
+const DEFAULT_HTTP_PORT = 3000;
 
 /**
  * A validated server configuration. Either a TCP transport (the
@@ -78,6 +81,11 @@ export interface Config {
    * `<stateDir>/credentials.json`.
    */
   stateDir: string;
+  /**
+   * Where to serve Streamable HTTP; `undefined` ⇒ serve stdio (the default).
+   * `allowedHosts` are the extra host names accepted in the `Host` header.
+   */
+  http: { host: string; port: number; allowedHosts: string[] } | undefined;
 }
 
 /**
@@ -93,20 +101,37 @@ export class ConfigError extends Error {
 }
 
 /**
- * Minimal flag parsing — `--host`, `--port`, `--serial` — with no new
+ * Minimal flag parsing — `--host`, `--port`, `--serial`, `--http` — with no new
  * dependency. Each, when present, overrides the corresponding env var. Accepts
- * both `--flag value` and `--flag=value`. Unknown flags are ignored (the
- * launcher owns the process; this is not a general-purpose CLI).
+ * both `--flag value` and `--flag=value`; `--http` may also stand alone. Unknown
+ * flags are ignored (the launcher owns the process; this is not a
+ * general-purpose CLI).
  */
 function parseFlags(argv: readonly string[]): {
   host?: string;
   port?: string;
   serial?: string;
+  http?: string;
 } {
-  const out: { host?: string; port?: string; serial?: string } = {};
+  const out: { host?: string; port?: string; serial?: string; http?: string } = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === undefined) continue;
+    if (arg === "--http") {
+      // The address is optional: a following flag is not its value.
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        out.http = next;
+        i++;
+      } else {
+        out.http = "";
+      }
+      continue;
+    }
+    if (arg.startsWith("--http=")) {
+      out.http = arg.slice("--http=".length);
+      continue;
+    }
     for (const name of ["host", "port", "serial"] as const) {
       const prefix = `--${name}`;
       if (arg === prefix) {
@@ -152,6 +177,25 @@ function parseNumericVar(
     );
   }
   return value;
+}
+
+/**
+ * Parse a listen address: `host:port`, `host`, `port` or `:port` (IPv6 hosts in
+ * brackets). A missing half takes its default, so `""` is the default address.
+ */
+function parseListenAddress(raw: string): { host: string; port: number } {
+  const value = raw.trim();
+  const match = /^(\[[0-9a-f:.]+\]|[^\s:/[\]]*)(?::(\d+))?$/i.exec(
+    /^\d+$/.test(value) ? `:${value}` : value,
+  );
+  const port = match?.[2] === undefined ? DEFAULT_HTTP_PORT : Number(match[2]);
+  if (match === null || port < 1 || port > 65_535) {
+    throw new ConfigError(
+      `MESHCORE_HTTP (or --http) must be a listen address like "127.0.0.1:3000" or "3000" (got "${raw}").`,
+    );
+  }
+  const host = (match[1] ?? "").replace(/^\[|\]$/g, "");
+  return { host: host === "" ? DEFAULT_HTTP_HOST : host, port };
 }
 
 /** Zod schema for the per-node password map: `{ [nodeIdOrName]: password }`. */
@@ -294,6 +338,11 @@ function resolveStateDir(env: NodeJS.ProcessEnv): string {
  * set the inline var **or** its `*_FILE`, never both. A password file's trailing
  * newline is stripped.
  *
+ * **Serving over HTTP (optional):** `MESHCORE_HTTP` / `--http` is a listen
+ * address (`host:port`; either half may be left out). Without it the server
+ * speaks stdio. `MESHCORE_HTTP_ALLOWED_HOSTS` is a comma-separated list of extra
+ * host names to accept, for a server reached under a name of its own.
+ *
  * **Tuning (optional):** `MESHCORE_REQUEST_TIMEOUT_MS`,
  * `MESHCORE_TRAFFIC_CAPACITY`, `MESHCORE_ADMIN_REPLY_TIMEOUT_MS` — positive
  * integers, with sensible defaults.
@@ -388,6 +437,18 @@ export function loadConfig(
 
   const stateDir = resolveStateDir(env);
 
+  const httpRaw = flags.http ?? readVar(env, "MESHCORE_HTTP");
+  const http =
+    httpRaw === undefined
+      ? undefined
+      : {
+          ...parseListenAddress(httpRaw),
+          allowedHosts: (readVar(env, "MESHCORE_HTTP_ALLOWED_HOSTS") ?? "")
+            .split(",")
+            .map((name) => name.trim())
+            .filter((name) => name !== ""),
+        };
+
   return {
     transport,
     credentials,
@@ -395,5 +456,6 @@ export function loadConfig(
     trafficCapacity,
     adminReplyTimeoutMs,
     stateDir,
+    http,
   };
 }

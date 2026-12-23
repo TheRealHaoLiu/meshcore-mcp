@@ -39,7 +39,7 @@ without hardware.
 
 ## Configuring the home node
 
-`meshcore-mcp` is a **local-process** server (stdio). Its launcher — Claude
+`meshcore-mcp` is a **local-process** server (stdio by default). Its launcher — Claude
 Code's MCP config, or your own host — hands it the home node's address and any
 credentials through the environment. `loadConfig` reads and validates that
 environment, and fails fast with a legible `ConfigError` (it never lets a raw Zod
@@ -67,6 +67,15 @@ object of per-node overrides, keyed by node id or name:
 `10000`), `MESHCORE_TRAFFIC_CAPACITY` (recent-traffic ring buffer), and
 `MESHCORE_ADMIN_REPLY_TIMEOUT_MS` (how long the remote-admin path waits for a CLI
 reply, default `15000`). Each must be a positive integer.
+
+**Serving over HTTP — optional:** `MESHCORE_HTTP` / `--http [host:port]` serves
+Streamable HTTP at `/mcp` instead of stdio, so several clients can share one device
+connection. Each session gets its own `McpServer` from `createServer`; all of them
+share one `MeshService`, its traffic buffer included. A session with no request or
+open stream for 30 minutes is dropped, and its client initializes again. There is
+no authentication — see the
+[README](../README.md#share-one-node-between-clients-http) before listening on
+anything but loopback.
 
 The Claude Code MCP-config entry is the canonical wiring — see the
 [README](../README.md#use-it-with-claude-code).

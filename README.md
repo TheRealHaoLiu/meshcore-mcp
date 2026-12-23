@@ -43,7 +43,7 @@ safety mechanically.
 
 ## Use it with Claude Code
 
-`meshcore-mcp` is a local-process server (stdio). The simplest consumer is a
+`meshcore-mcp` is a local-process server (stdio, or [local HTTP](#share-one-node-between-clients-http)). The simplest consumer is a
 human operator with Claude Code: add one entry to your MCP configuration,
 pointing it at a node, and operate the mesh in plain language — Claude Code
 prompts before every tool call, so no policy layer is needed (see the warning
@@ -108,8 +108,33 @@ hands it; a malformed or missing config exits non-zero with a legible message
 | `MESHCORE_REQUEST_TIMEOUT_MS` | Device request timeout, ms (default `10000`). |
 | `MESHCORE_TRAFFIC_CAPACITY` | Recent-traffic ring-buffer size (default the buffer's own default). |
 | `MESHCORE_ADMIN_REPLY_TIMEOUT_MS` | How long the remote-admin path waits for a CLI reply, ms (default `15000`). |
+| `MESHCORE_HTTP` | Serve Streamable HTTP at this listen address instead of stdio — see [below](#share-one-node-between-clients-http). |
+| `MESHCORE_HTTP_ALLOWED_HOSTS` | Extra host names to accept over HTTP, comma-separated (loopback and the listen address always are). |
 
-The `--host`, `--port`, and `--serial` flags override the corresponding env vars.
+The `--host`, `--port`, `--serial`, and `--http` flags override the corresponding env vars.
+
+### Share one node between clients (HTTP)
+
+A companion node takes one connection at a time, so one stdio server per client
+doesn't work when several clients want the same node. With `--http`, one
+long-lived server holds the device and any number of clients connect to it over
+Streamable HTTP:
+
+```sh
+MESHCORE_HOST=192.168.1.50 npx -y @dpup/meshcore-mcp --http 127.0.0.1:3000
+claude mcp add --transport http meshcore http://127.0.0.1:3000/mcp
+```
+
+The address is optional (default `127.0.0.1:3000`); `--http 8080` changes only the
+port.
+
+> [!WARNING]
+> There is **no authentication**, and the tools are ungated: whoever can reach the
+> port can transmit and administer nodes. Keep it on loopback. To serve another
+> machine, put a reverse proxy that authenticates callers in front, and list the
+> proxy's public name in `MESHCORE_HTTP_ALLOWED_HOSTS` if it forwards the original
+> `Host` header. Requests naming any other `Host` or `Origin` get a 403, so a web
+> page in your browser can't reach the server through DNS rebinding.
 
 ### Try it with no radio (simulator)
 

@@ -648,13 +648,15 @@ export class MeshService {
   /**
    * Register a callback fired synchronously whenever a new {@link TrafficEvent}
    * is buffered — the bridge the subscribable `meshcore://traffic/live` resource
-   * (M4) uses to emit `notifications/resources/updated`. The buffer supports a
-   * single hook; pass `undefined` to clear it. Keeping this on `MeshService`
-   * preserves the rule that resources go through the service, never the buffer
-   * or client directly.
+   * (M4) uses to emit `notifications/resources/updated`. Several listeners may be
+   * registered, so several MCP sessions can share one service. Keeping this on
+   * `MeshService` preserves the rule that resources go through the service, never
+   * the buffer or client directly.
+   *
+   * @returns A function that removes this listener.
    */
-  onTraffic(cb: ((event: TrafficEvent) => void) | undefined): void {
-    this.buffer.onPush(cb);
+  onTraffic(cb: (event: TrafficEvent) => void): () => void {
+    return this.buffer.onPush(cb);
   }
 
   /**

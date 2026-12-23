@@ -7,18 +7,20 @@
  * {@link MeshService} (with a {@link SystemClock} and the config's credential
  * resolver), and serves the {@link createServer MCP server} over stdio — the
  * local-process transport an MCP client (Claude Code, or meshcore-elmer's
- * bridge) launches and speaks to (PRD §6).
+ * bridge) launches and speaks to (PRD §6) — or, with `--http`, over local
+ * Streamable HTTP ({@link serveHttp}) for several clients at once.
  *
  * ### Startup ordering (transport-first)
  *
- * The stdio transport is connected **before** the device, so the MCP
+ * The MCP transport is connected **before** the device, so the MCP
  * `initialize` handshake works immediately and never blocks on the radio being
  * reachable. `service.start()` (connect + subscribe) then runs; if it rejects
  * (device unreachable at boot), the error is logged to stderr and the process
  * **keeps serving** — subsequent tool calls surface the device error through
  * the normal actionable-error path, rather than crashing the server.
  *
- * Note: stdout is the MCP protocol channel — all diagnostics go to **stderr**.
+ * Note: on stdio, stdout is the MCP protocol channel — all diagnostics go to
+ * **stderr**.
  */
 import { join } from "node:path";
 
@@ -28,6 +30,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { SystemClock } from "./clock.js";
 import { ConfigError, loadConfig } from "./config.js";
 import type { Config } from "./config.js";
+import { HTTP_PATH, serveHttp } from "./http.js";
 import { createServer } from "./server.js";
 import { MeshService } from "./service/mesh-service.js";
 import {
@@ -80,7 +83,7 @@ async function main(): Promise<void> {
   }
 
   // 2–5. Build the stack: client ← transport config, service ← client + clock +
-  //      credentials/tuning, server ← service. `composeCredentials` is the
+  //      credentials/tuning. `composeCredentials` is the
   //      single source of truth for the layering precedence
   //      (store ⟶ env per-node ⟶ env default ⟶ guest) — production and the
   //      test harness both call it, so prod/test stay in lock-step.
@@ -93,12 +96,21 @@ async function main(): Promise<void> {
     trafficCapacity: config.trafficCapacity,
     adminReplyTimeoutMs: config.adminReplyTimeoutMs,
   });
-  const server = createServer({ service });
 
-  // 6. Connect the stdio transport FIRST so `initialize` works immediately and
-  //    does not depend on the radio being reachable.
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  // 6. Open the MCP transport FIRST so `initialize` works immediately and does
+  //    not depend on the radio being reachable.
+  let serving: string;
+  let closeServer: () => Promise<void>;
+  if (config.http !== undefined) {
+    const http = await serveHttp({ service, clock, ...config.http });
+    serving = `http, listening on ${config.http.host} port ${http.port}, path ${HTTP_PATH}`;
+    closeServer = () => http.close();
+  } else {
+    const server = createServer({ service });
+    await server.connect(new StdioServerTransport());
+    serving = "stdio";
+    closeServer = () => server.close();
+  }
 
   // 8. Graceful shutdown: stop the service then close the server, once.
   let shuttingDown = false;
@@ -109,7 +121,7 @@ async function main(): Promise<void> {
     void (async () => {
       try {
         await service.stop();
-        await server.close();
+        await closeServer();
       } catch (err) {
         process.stderr.write(`meshcore-mcp: error during shutdown: ${String(err)}\n`);
       } finally {
@@ -124,7 +136,7 @@ async function main(): Promise<void> {
   //    log and keep serving — tool calls will surface the device error. Catch it
   //    so it never becomes an unhandled rejection.
   process.stderr.write(
-    `meshcore-mcp: serving over stdio; connecting to ${describeTransport(config)}.\n`,
+    `meshcore-mcp: serving over ${serving}; connecting to ${describeTransport(config)}.\n`,
   );
   try {
     await service.start();

@@ -609,25 +609,27 @@ for relative-time digests — never `Date.now()` (PRD §6).
 ##### onTraffic()
 
 ```ts
-onTraffic(cb): void;
+onTraffic(cb): () => void;
 ```
 
 Register a callback fired synchronously whenever a new [TrafficEvent](#trafficevent)
 is buffered — the bridge the subscribable `meshcore://traffic/live` resource
-(M4) uses to emit `notifications/resources/updated`. The buffer supports a
-single hook; pass `undefined` to clear it. Keeping this on `MeshService`
-preserves the rule that resources go through the service, never the buffer
-or client directly.
+(M4) uses to emit `notifications/resources/updated`. Several listeners may be
+registered, so several MCP sessions can share one service. Keeping this on
+`MeshService` preserves the rule that resources go through the service, never
+the buffer or client directly.
 
 ###### Parameters
 
 | Parameter | Type |
 | ------ | ------ |
-| `cb` | ((`event`) => `void`) \| `undefined` |
+| `cb` | (`event`) => `void` |
 
 ###### Returns
 
-`void`
+A function that removes this listener.
+
+() => `void`
 
 ##### recentTraffic()
 
@@ -1172,22 +1174,24 @@ new TrafficBuffer(capacity?): TrafficBuffer;
 ##### onPush()
 
 ```ts
-onPush(cb): void;
+onPush(cb): () => void;
 ```
 
 Register a callback fired synchronously after every [push](#push) — the hook
-M4's live resource uses to emit `notifications/resources/updated`. Pass
-`undefined` to clear it. Only one hook is supported.
+M4's live resource uses to emit `notifications/resources/updated`. Any number
+may be registered (one per MCP session when serving HTTP).
 
 ###### Parameters
 
 | Parameter | Type |
 | ------ | ------ |
-| `cb` | ((`event`) => `void`) \| `undefined` |
+| `cb` | (`event`) => `void` |
 
 ###### Returns
 
-`void`
+A function that removes this listener. Calling it twice is harmless.
+
+() => `void`
 
 ##### push()
 
@@ -1195,8 +1199,8 @@ M4's live resource uses to emit `notifications/resources/updated`. Pass
 push(event): void;
 ```
 
-Append an event, evicting the oldest if at capacity, then fire the
-[onPush](#onpush) hook (if any).
+Append an event, evicting the oldest if at capacity, then fire every
+[onPush](#onpush) listener.
 
 ###### Parameters
 
@@ -1544,6 +1548,21 @@ credentials: CredentialsProvider;
 Resolve a node's login/admin password: a per-node override (from
 `MESHCORE_NODE_PASSWORDS`) else the default (`MESHCORE_LOGIN_PASSWORD`,
 default `""` — the guest password). Feeds `MeshService`'s `credentials`.
+
+##### http
+
+```ts
+http: 
+  | {
+  allowedHosts: string[];
+  host: string;
+  port: number;
+}
+  | undefined;
+```
+
+Where to serve Streamable HTTP; `undefined` ⇒ serve stdio (the default).
+`allowedHosts` are the extra host names accepted in the `Host` header.
 
 ##### requestTimeoutMs
 
@@ -3124,6 +3143,11 @@ supplies per-node overrides. Either may instead be read from a file via a
 `MESHCORE_NODE_PASSWORDS_FILE`) — the same content, kept off the environment;
 set the inline var **or** its `*_FILE`, never both. A password file's trailing
 newline is stripped.
+
+**Serving over HTTP (optional):** `MESHCORE_HTTP` / `--http` is a listen
+address (`host:port`; either half may be left out). Without it the server
+speaks stdio. `MESHCORE_HTTP_ALLOWED_HOSTS` is a comma-separated list of extra
+host names to accept, for a server reached under a name of its own.
 
 **Tuning (optional):** `MESHCORE_REQUEST_TIMEOUT_MS`,
 `MESHCORE_TRAFFIC_CAPACITY`, `MESHCORE_ADMIN_REPLY_TIMEOUT_MS` — positive

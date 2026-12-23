@@ -62,29 +62,39 @@ export function registerTrafficLive(server: McpServer, service: MeshService): vo
   // threads into construction; merged, not duplicated.
   low.registerCapabilities({ resources: { subscribe: true } });
 
-  // The set of uris this client has an active subscription on. We only ever
-  // push updates for TRAFFIC_LIVE_URI, and only while it is in this set — the
-  // pull-style nodes/contacts resources never fire.
-  const subscribed = new Set<string>();
+  // The traffic listener, held only while this client is subscribed to
+  // TRAFFIC_LIVE_URI — the pull-style resources never push, so a subscription to
+  // any other uri is acknowledged and otherwise ignored. One service can back
+  // several servers (one per HTTP session), so the listener must go away with
+  // its own session.
+  let stopListening: (() => void) | undefined;
+  const stop = (): void => {
+    stopListening?.();
+    stopListening = undefined;
+  };
 
   low.setRequestHandler(SubscribeRequestSchema, (req) => {
-    subscribed.add(req.params.uri);
+    if (req.params.uri === TRAFFIC_LIVE_URI && stopListening === undefined) {
+      // Each newly-buffered event → one resources/updated for the live uri.
+      // Fire-and-forget: the listener is synchronous, the send is async, and a
+      // send that loses the race with a closing session has nowhere useful to
+      // go, so its rejection is swallowed.
+      stopListening = service.onTraffic(() => {
+        low.sendResourceUpdated({ uri: TRAFFIC_LIVE_URI }).catch(() => {});
+      });
+    }
     return {};
   });
   low.setRequestHandler(UnsubscribeRequestSchema, (req) => {
-    subscribed.delete(req.params.uri);
+    if (req.params.uri === TRAFFIC_LIVE_URI) stop();
     return {};
   });
 
-  // Each newly-buffered event → one resources/updated for the live uri, but
-  // only when something is subscribed to it. Fire-and-forget: the push hook is
-  // synchronous, the send is async; surfacing a send error here would have
-  // nowhere useful to go (diagnostics are stderr-only, and stdout is the MCP
-  // channel — AGENTS.md), so we swallow it.
-  service.onTraffic(() => {
-    if (!subscribed.has(TRAFFIC_LIVE_URI)) return;
-    void low.sendResourceUpdated({ uri: TRAFFIC_LIVE_URI });
-  });
+  const previousOnClose = low.onclose;
+  low.onclose = () => {
+    stop();
+    previousOnClose?.();
+  };
 
   server.registerResource(
     "traffic-live",

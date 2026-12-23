@@ -76,7 +76,10 @@ src/
   index.ts                Library surface — re-exports createServer, MeshService, the admin set,
                           traffic/health/error types, and every tool/resource/prompt registrar.
   cli.ts                  #! entrypoint: loadConfig → MeshCoreClient.tcp/.serial + SystemClock →
-                          MeshService → createServer → StdioServerTransport, graceful shutdown.
+                          MeshService → createServer → StdioServerTransport (or serveHttp with
+                          --http), graceful shutdown.
+  http.ts                 serveHttp(): local Streamable HTTP; one McpServer per session over one
+                          shared MeshService; Host/Origin checks, no authentication.
   server.ts               createServer({ service }): wires tools + resources + prompts onto
                           McpServer. With no service it's the empty M0 smoke server.
   version.ts              VERSION (kept in step with package.json).

@@ -93,8 +93,8 @@ export class TrafficBuffer {
   private readonly events: TrafficEvent[] = [];
   /** Maximum number of retained events. */
   private readonly capacity: number;
-  /** Optional hook invoked synchronously after each push (M4 live subscription). */
-  private onPushCb: ((event: TrafficEvent) => void) | undefined;
+  /** Listeners invoked synchronously after each push (M4 live subscription). */
+  private readonly listeners = new Set<(event: TrafficEvent) => void>();
 
   /**
    * @param capacity - Maximum retained events (default
@@ -110,15 +110,15 @@ export class TrafficBuffer {
   }
 
   /**
-   * Append an event, evicting the oldest if at capacity, then fire the
-   * {@link onPush} hook (if any).
+   * Append an event, evicting the oldest if at capacity, then fire every
+   * {@link onPush} listener.
    */
   push(event: TrafficEvent): void {
     this.events.push(event);
     if (this.events.length > this.capacity) {
       this.events.shift();
     }
-    this.onPushCb?.(event);
+    for (const listener of [...this.listeners]) listener(event);
   }
 
   /**
@@ -139,10 +139,17 @@ export class TrafficBuffer {
 
   /**
    * Register a callback fired synchronously after every {@link push} — the hook
-   * M4's live resource uses to emit `notifications/resources/updated`. Pass
-   * `undefined` to clear it. Only one hook is supported.
+   * M4's live resource uses to emit `notifications/resources/updated`. Any number
+   * may be registered (one per MCP session when serving HTTP).
+   *
+   * @returns A function that removes this listener. Calling it twice is harmless.
    */
-  onPush(cb: ((event: TrafficEvent) => void) | undefined): void {
-    this.onPushCb = cb;
+  onPush(cb: (event: TrafficEvent) => void): () => void {
+    // Wrapped so the same callback registered twice is two listeners.
+    const listener = (event: TrafficEvent): void => cb(event);
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 }
