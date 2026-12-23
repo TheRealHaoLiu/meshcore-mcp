@@ -20,6 +20,7 @@ import { SystemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
 import { MeshService } from "../service/mesh-service.js";
 import { InMemoryCredentialStore } from "../store/credential-store.js";
+import { ProxyConnection } from "./connection.js";
 import { createGate } from "./gate.js";
 
 const log = (text: string): void => void process.stderr.write(`meshcore-lab: ${text}\n`);
@@ -32,7 +33,7 @@ async function main(): Promise<void> {
   const allowedHosts = (process.env["LAB_ALLOWED_HOSTS"] ?? "").split(",").filter(Boolean);
 
   const clock = new SystemClock();
-  const client = MeshCoreClient.tcp(host, port, {
+  const client = new MeshCoreClient(new ProxyConnection(host, port), {
     requestTimeoutMs: config.requestTimeoutMs,
     autoSync: true,
   });
